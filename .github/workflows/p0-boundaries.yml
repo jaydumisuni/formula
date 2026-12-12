@@ -27,6 +27,9 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.98.0 --profile minimal --component rustfmt,clippy
 
+      - name: Exercise real P1 publication crash killpoint (opt-in)
+        run: cargo +1.98.0 test -p formula-store --locked --features publication-crash-test --test generation_atomicity real_history_to_pointer_killpoint_recovers_exact_generation -- --exact
+
       - name: Verify static P0 authority boundaries
         run: |
           python tests/authority-boundary/check_p0_boundaries.py
