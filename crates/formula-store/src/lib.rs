@@ -289,17 +289,60 @@ impl BlobStore {
     }
 
     fn ensure_blob_directories(&self, digest: ArtifactDigest) -> io::Result<()> {
-        Self::require_real_ancestors(&self.root)?;
-        fs::create_dir_all(&self.root)?;
-        Self::require_real_ancestors(&self.root)?;
-        Self::require_real_directory(&self.root)?;
+        Self::ensure_directory_chain(&self.root)?;
         let blobs = self.root.join("blobs");
-        fs::create_dir_all(&blobs)?;
-        Self::require_real_directory(&blobs)?;
+        Self::ensure_directory_chain(&blobs)?;
         let hex = digest.to_hex();
         let shard = blobs.join(&hex[..2]);
-        fs::create_dir_all(&shard)?;
-        Self::require_real_directory(&shard)
+        Self::ensure_directory_chain(&shard)
+    }
+
+    // Create missing ancestors one at a time and persist each directory entry
+    // in its parent before a blob can be reported as stored. Also sync the
+    // parent of an already-existing directory: another concurrent creator may
+    // have won the mkdir race, and its name still needs durable publication.
+    fn ensure_directory_chain(path: &Path) -> io::Result<()> {
+        Self::require_real_ancestors(path)?;
+        let mut missing = Vec::new();
+        let mut cursor = path;
+        loop {
+            match fs::symlink_metadata(cursor) {
+                Ok(metadata) if metadata.file_type().is_dir() => break,
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "immutable blob directory must be a real directory",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    missing.push(cursor.to_path_buf());
+                    cursor = cursor.parent().ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "directory has no parent")
+                    })?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        for directory in missing.iter().rev() {
+            match fs::create_dir(directory) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+            Self::require_real_directory(directory)?;
+            Self::sync_directory_parent(directory)?;
+        }
+
+        Self::require_real_directory(path)?;
+        Self::sync_directory_parent(path)
+    }
+
+    fn sync_directory_parent(path: &Path) -> io::Result<()> {
+        let parent = path.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "directory has no parent")
+        })?;
+        fs::File::open(parent)?.sync_all()
     }
 
     fn verify_existing(&self, path: &Path, expected: ArtifactDigest) -> io::Result<()> {
@@ -1496,6 +1539,22 @@ mod tests {
         assert_eq!(digest, ArtifactDigest::sha256(b"canonical artifact"));
         assert_eq!(store.get(digest).unwrap(), b"canonical artifact");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn put_creates_nested_blob_directories_before_verified_readback() {
+        let fixture = test_root("nested-directory-chain");
+        let _ = fs::remove_dir_all(&fixture);
+        let root = fixture.join("nested/authority/store");
+        let store = BlobStore::new(&root);
+        let bytes = b"nested-directory-chain";
+        let digest = store.put(bytes).unwrap();
+
+        assert!(root.is_dir());
+        assert!(root.join("blobs").is_dir());
+        assert!(root.join("blobs").join(&digest.to_hex()[..2]).is_dir());
+        assert_eq!(store.get(digest).unwrap(), bytes);
+        fs::remove_dir_all(fixture).unwrap();
     }
 
     #[test]
