@@ -1,7 +1,8 @@
 {
   "notes": [
-    "This is a source-bound challenge candidate, not an authenticated Formula sign-off.",
-    "NEEDS_CLARIFICATION rows remain blockers, do not fill Data Fabric matrix as MEASURABLE.",
+    "Rebound from the prior 2170fa4 source input to the current exact Data Fabric candidate fee0a4b89; source-bound digests were recomputed against the clean current project checkout.",
+    "The current source removed the lost-acknowledgement/idempotent-retry law from G0_CONSTITUTION and narrowed HW-02; this is recorded as an additional NEEDS_CLARIFICATION, not silently treated as MEASURABLE.",
+    "This remains candidate pre-assurance only; it is not authenticated Formula sign-off or accepted G0.",
     "The producing project remains read-only to this reviewer.",
     "All 18 hostile-world obligations require independent bounded Simulation qualification."
   ],
@@ -159,11 +160,11 @@
       "obligation": "HW-01"
     },
     {
-      "ambiguity": "",
-      "counterexample": "Lost acknowledgement causes duplicate effect or uncertain outcome is retried blind",
-      "discriminator": "Confirmed prior durable commit queried by stable operation identity returns original result with zero second effect; mismatched content and unknown outcome are refused",
-      "disposition": "MEASURABLE",
-      "evidence": "Identity/request digest and outcome authority record; 13 safe/unsafe HW-02 traces from Simulation PR #2",
+      "ambiguity": "The current source narrows HW-02 to a crash immediately after durable commit acknowledgement and no longer specifies the lost-acknowledgement retry identity/outcome contract or a no-duplicate-effect reconciliation rule.",
+      "counterexample": "A durable business transaction commits, its acknowledgement is lost, and a retry executes the business effect again because no stable operation identity or authoritative outcome lookup is required.",
+      "discriminator": "The source must define the observable retry outcome after a durable commit with a lost acknowledgement, including stable operation identity, same-request reconciliation, changed-request rejection and fail-closed behavior when outcome is inconclusive.",
+      "disposition": "NEEDS_CLARIFICATION",
+      "evidence": "Exact-head source contract plus a bounded retry trace that loses the commit acknowledgement, retries the same identity and request, rejects changed content, and refuses blind re-execution when authoritative outcome is unknown.",
       "input": "G0_HOSTILE_WORLD_CORPUS",
       "obligation": "HW-02"
     },
@@ -316,12 +317,12 @@
   "source_bindings": {
     "docs/BUSINESS_CORE_COMPATIBILITY_SCOPE.md": "a5be5b79ee534f9e15467450cffcd2dfb26f1f1714a85cf2743edbaa4caadd70",
     "docs/DONOR_INTAKE_CONTRACT.md": "cbbfdc6b04a90e7fa8f82c8635418e3f4202f594ada3482a0aeea445e828c1f1",
-    "docs/G0_CONSTITUTION.md": "afa39f4498293b30429c213121e1c4640dab33509c96ee7576187ed4673c345e",
+    "docs/G0_CONSTITUTION.md": "60f549947854f582f04a6adcadbb819da71f72d70f855d08f3b7f34ff6aa2db1",
     "docs/G0_FORMULA_REVIEW_MATRIX.md": "259d7f71e0a784049e752db44de094ee5092ad35b88312f1cddfc87ac26085d1",
-    "docs/G0_HOSTILE_WORLD_CORPUS.md": "30c05e03c3f99012f674e99ff8c04ac4166639e6c447dff87be925dd49bc72b8"
+    "docs/G0_HOSTILE_WORLD_CORPUS.md": "8cdcc09c70410367463abc3fe6f22e5253878d89961b77a7693970299eaefc15"
   },
-  "source_branch": "supervisor/shift-e-g0-seven-obligation-regression-20261122",
-  "source_head": "2170fa435b9e7f67a5ffba2695351e7cd197469f",
+  "source_branch": "supervisor/shift-d-g0-semantic-coverage-20261122",
+  "source_head": "fee0a4b89c75f6abdf644e03230cd24a6e8a359c",
   "source_repo": "jaydumisuni/TTG-Data-Fabric",
   "status": "PREASSURANCE__NOT_FORMULA_CERTIFICATION"
 }

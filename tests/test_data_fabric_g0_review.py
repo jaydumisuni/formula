@@ -24,8 +24,8 @@ def test_review_33_rows_all_bound():
     report, rows = fixture()
     result = validate_report(report, rows)
     assert result["rows"] == 33
-    assert result["dispositions"]["NEEDS_CLARIFICATION"] == 8
-    assert result["dispositions"]["MEASURABLE"] == 25
+    assert result["dispositions"]["NEEDS_CLARIFICATION"] == 9
+    assert result["dispositions"]["MEASURABLE"] == 24
     assert result["formal_formula_authority_granted"] is False
 
 
