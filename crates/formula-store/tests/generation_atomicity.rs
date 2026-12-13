@@ -1021,7 +1021,6 @@ fn real_history_to_pointer_killpoint_recovers_exact_generation() {
     fs::remove_dir_all(root).unwrap();
 }
 
-
 // Keep the first-publication directory-ancestry scenario explicit: the index
 // root and its generations child both begin absent beneath multiple parents.
 // This exercises the exact fresh-tree path; it does not simulate power loss.
@@ -1035,7 +1034,9 @@ fn first_publication_creates_nested_index_ancestry() {
     let store = BlobStore::new(root.join("store"));
     let index_root = root.join("authority/nested/index");
     let index = GenerationIndex::new(index_root.clone());
-    let manifest = store.put(b"first publication with absent index ancestry").unwrap();
+    let manifest = store
+        .put(b"first publication with absent index ancestry")
+        .unwrap();
 
     assert!(!index_root.exists());
     index.publish(&store, 1, manifest).unwrap();
@@ -1059,7 +1060,9 @@ fn existing_history_retry_publishes_only_matching_generation() {
     let store = BlobStore::new(root.join("store"));
     let index_root = root.join("index");
     let index = GenerationIndex::new(index_root.clone());
-    let manifest = store.put(b"history already installed before retry").unwrap();
+    let manifest = store
+        .put(b"history already installed before retry")
+        .unwrap();
     let generations = index_root.join("generations");
     fs::create_dir_all(&generations).unwrap();
     fs::write(generations.join("7.manifest"), manifest.to_hex()).unwrap();
@@ -1069,5 +1072,221 @@ fn existing_history_retry_publishes_only_matching_generation() {
 
     assert_eq!(index.historical_manifest(7).unwrap(), manifest);
     assert_eq!(index.active_generation().unwrap(), (7, manifest));
+    fs::remove_dir_all(root).unwrap();
+}
+
+// This child performs a real publication while the feature-gated library
+// records completed sync/rename boundaries. The trace is diagnostic test
+// instrumentation only; ordinary builds have no environment-driven hook.
+#[cfg(all(unix, feature = "publication-crash-test"))]
+#[test]
+fn publication_trace_child_helper() {
+    let (Ok(root), Ok(mode)) = (
+        std::env::var("FORMULA_PUBLICATION_TRACE_ROOT"),
+        std::env::var("FORMULA_PUBLICATION_TRACE_MODE"),
+    ) else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let store = BlobStore::new(root.join("store"));
+    let manifest = store.put(b"trace-boundary-manifest").unwrap();
+    let index_root = root.join("authority/nested/index");
+    if mode == "existing-history" {
+        let generations = index_root.join("generations");
+        fs::create_dir_all(&generations).unwrap();
+        fs::write(generations.join("7.manifest"), manifest.to_hex()).unwrap();
+        GenerationIndex::new(index_root)
+            .publish(&store, 7, manifest)
+            .unwrap();
+    } else if mode == "retry-existing-history" {
+        GenerationIndex::new(index_root)
+            .publish(&store, 1, manifest)
+            .unwrap();
+    } else {
+        GenerationIndex::new(index_root)
+            .publish(&store, 1, manifest)
+            .unwrap();
+    }
+}
+
+#[cfg(all(unix, feature = "publication-crash-test"))]
+fn run_publication_trace(mode: &str) -> (std::path::PathBuf, Vec<String>) {
+    let root = fixture::private_temp_dir().join(format!(
+        "formula-publication-trace-{mode}-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let trace = root.join("events.log");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("publication_trace_child_helper")
+        .env("FORMULA_PUBLICATION_TRACE_ROOT", &root)
+        .env("FORMULA_PUBLICATION_TRACE_MODE", mode)
+        .env("FORMULA_PUBLICATION_TRACE", &trace)
+        .status()
+        .unwrap();
+    assert!(status.success(), "publication trace child failed: {status}");
+    let events = fs::read_to_string(&trace)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    (root, events)
+}
+
+#[cfg(all(unix, feature = "publication-crash-test"))]
+#[test]
+fn fresh_nested_publication_syncs_each_parent_before_history_and_pointer() {
+    let (root, events) = run_publication_trace("fresh");
+    let index_root = root.join("authority/nested/index");
+    let expected = [
+        format!(
+            "parent-sync:{}:{}",
+            root.join("authority").display(),
+            root.display()
+        ),
+        format!(
+            "parent-sync:{}:{}",
+            root.join("authority/nested").display(),
+            root.join("authority").display()
+        ),
+        format!(
+            "parent-sync:{}:{}",
+            index_root.display(),
+            root.join("authority/nested").display()
+        ),
+        format!(
+            "parent-sync:{}:{}",
+            index_root.join("generations").display(),
+            index_root.display()
+        ),
+        "history-file-sync".to_owned(),
+        "history-directory-sync".to_owned(),
+        "pointer-file-sync".to_owned(),
+        "pointer-rename".to_owned(),
+        "pointer-directory-sync".to_owned(),
+    ];
+    let mut cursor = 0;
+    for event in expected {
+        let relative = events[cursor..]
+            .iter()
+            .position(|actual| actual == &event)
+            .unwrap_or_else(|| panic!("missing/out-of-order event {event:?}: {events:?}"));
+        cursor += relative + 1;
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(all(unix, feature = "publication-crash-test"))]
+#[test]
+fn existing_history_retry_syncs_history_directory_before_pointer() {
+    let (root, events) = run_publication_trace("existing-history");
+    let index_root = root.join("authority/nested/index");
+    let expected = [
+        format!(
+            "parent-sync:{}:{}",
+            index_root.display(),
+            root.join("authority/nested").display()
+        ),
+        format!(
+            "parent-sync:{}:{}",
+            index_root.join("generations").display(),
+            index_root.display()
+        ),
+        "history-directory-sync".to_owned(),
+        "pointer-file-sync".to_owned(),
+        "pointer-rename".to_owned(),
+        "pointer-directory-sync".to_owned(),
+    ];
+    let mut cursor = 0;
+    for event in expected {
+        let relative = events[cursor..]
+            .iter()
+            .position(|actual| actual == &event)
+            .unwrap_or_else(|| panic!("missing/out-of-order event {event:?}: {events:?}"));
+        cursor += relative + 1;
+    }
+    assert!(!events.iter().any(|event| event == "history-file-sync"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(all(unix, feature = "publication-crash-test"))]
+#[test]
+fn interrupted_after_history_install_retry_syncs_directory_before_pointer() {
+    let root = fixture::private_temp_dir().join(format!(
+        "formula-history-install-retry-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let trace = root.join("retry-events.log");
+    let first = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("publication_trace_child_helper")
+        .env("FORMULA_PUBLICATION_TRACE_ROOT", &root)
+        .env("FORMULA_PUBLICATION_TRACE_MODE", "fresh")
+        .env("FORMULA_PUBLICATION_TRACE", &trace)
+        .env(
+            "FORMULA_PUBLICATION_KILL_AT",
+            "after-history-install-before-directory-sync",
+        )
+        .status()
+        .unwrap();
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(
+        first.signal(),
+        Some(libc::SIGKILL),
+        "child did not receive SIGKILL at the intended boundary: {first}"
+    );
+
+    let index_root = root.join("authority/nested/index");
+    let history = index_root.join("generations/1.manifest");
+    let active = index_root.join("active-generation");
+    assert!(
+        history.is_file(),
+        "history file should be installed before the killpoint"
+    );
+    assert!(
+        !active.exists(),
+        "active pointer must not be published before directory sync"
+    );
+    // Isolate the retry trace from the intentionally interrupted first attempt.
+    fs::write(&trace, "").unwrap();
+
+    let retry = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("publication_trace_child_helper")
+        .env("FORMULA_PUBLICATION_TRACE_ROOT", &root)
+        .env("FORMULA_PUBLICATION_TRACE_MODE", "retry-existing-history")
+        .env("FORMULA_PUBLICATION_TRACE", &trace)
+        .status()
+        .unwrap();
+    assert!(retry.success(), "retry child failed: {retry}");
+
+    let events = fs::read_to_string(&trace)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let expected = [
+        "history-directory-sync",
+        "pointer-file-sync",
+        "pointer-rename",
+        "pointer-directory-sync",
+    ];
+    let mut cursor = 0;
+    for event in expected {
+        let relative = events[cursor..]
+            .iter()
+            .position(|actual| actual == event)
+            .unwrap_or_else(|| panic!("missing/out-of-order retry event {event:?}: {events:?}"));
+        cursor += relative + 1;
+    }
+    assert!(!events.iter().any(|event| event == "history-file-sync"));
+    assert!(
+        active.is_file(),
+        "retry should publish the active pointer after syncing history"
+    );
     fs::remove_dir_all(root).unwrap();
 }

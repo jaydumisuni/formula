@@ -8,6 +8,27 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+#[cfg(all(unix, feature = "publication-crash-test"))]
+fn record_publication_test_event(event: &str) -> io::Result<()> {
+    let Some(path) = std::env::var_os("FORMULA_PUBLICATION_TRACE") else {
+        return Ok(());
+    };
+    let mut trace = OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(trace, "{event}")?;
+    trace.sync_all()
+}
+
+#[cfg(all(unix, feature = "publication-crash-test"))]
+fn publication_test_killpoint(point: &str) {
+    if std::env::var("FORMULA_PUBLICATION_KILL_AT").as_deref() == Ok(point) {
+        // SIGKILL only in the explicitly feature-enabled qualification binary.
+        // This models process death after a named publication boundary; it is
+        // not a claim of physical power-loss behavior.
+        unsafe { libc::raise(libc::SIGKILL) };
+        unreachable!("SIGKILL must terminate the qualification child");
+    }
+}
+
 #[derive(Debug)]
 pub struct BlobStore {
     root: PathBuf,
@@ -342,7 +363,14 @@ impl BlobStore {
         let parent = path.parent().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "directory has no parent")
         })?;
-        fs::File::open(parent)?.sync_all()
+        fs::File::open(parent)?.sync_all()?;
+        #[cfg(all(unix, feature = "publication-crash-test"))]
+        record_publication_test_event(&format!(
+            "parent-sync:{}:{}",
+            path.display(),
+            parent.display()
+        ))?;
+        Ok(())
     }
 
     fn verify_existing(&self, path: &Path, expected: ArtifactDigest) -> io::Result<()> {
@@ -749,6 +777,8 @@ impl GenerationIndex {
             };
             file.write_all(manifest_hex.as_bytes())?;
             file.sync_all()?;
+            #[cfg(all(unix, feature = "publication-crash-test"))]
+            record_publication_test_event("history-file-sync")?;
             match BlobStore::install_no_replace(&temp, &history) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -764,10 +794,16 @@ impl GenerationIndex {
                 }
                 Err(error) => return Err(error),
             }
+            #[cfg(all(unix, feature = "publication-crash-test"))]
+            record_publication_test_event("history-file-installed")?;
+            #[cfg(all(unix, feature = "publication-crash-test"))]
+            publication_test_killpoint("after-history-install-before-directory-sync");
         }
         // Persist the history directory on both the new-entry and already-
         // present recovery paths before an active pointer can be published.
         fs::File::open(&generations)?.sync_all()?;
+        #[cfg(all(unix, feature = "publication-crash-test"))]
+        record_publication_test_event("history-directory-sync")?;
 
         // Only an explicitly feature-enabled qualification binary can stop
         // inside the real publication path, after durable history and before
@@ -816,8 +852,14 @@ impl GenerationIndex {
         if let Err(error) = (|| -> io::Result<()> {
             write!(file, "{generation}\n{manifest_hex}")?;
             file.sync_all()?;
+            #[cfg(all(unix, feature = "publication-crash-test"))]
+            record_publication_test_event("pointer-file-sync")?;
             fs::rename(&temp, &active)?;
+            #[cfg(all(unix, feature = "publication-crash-test"))]
+            record_publication_test_event("pointer-rename")?;
             fs::File::open(&self.root)?.sync_all()?;
+            #[cfg(all(unix, feature = "publication-crash-test"))]
+            record_publication_test_event("pointer-directory-sync")?;
             Ok(())
         })() {
             let _ = fs::remove_file(&temp);
