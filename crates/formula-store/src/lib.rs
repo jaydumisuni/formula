@@ -588,8 +588,7 @@ impl GenerationIndex {
         generation: u64,
         manifest: ArtifactDigest,
     ) -> io::Result<()> {
-        BlobStore::require_real_ancestors(&self.root)?;
-        fs::create_dir_all(&self.root)?;
+        BlobStore::ensure_directory_chain(&self.root)?;
         self.require_real_root()?;
         // Hold the index directory inode's advisory lock across the complete
         // high-water scan, immutable history installation, and active-pointer
@@ -640,7 +639,7 @@ impl GenerationIndex {
             }
         }
         let generations = self.root.join("generations");
-        fs::create_dir_all(&generations)?;
+        BlobStore::ensure_directory_chain(&generations)?;
         BlobStore::require_real_directory(&generations)?;
         // The active pointer may be absent after an interrupted publication.
         // Durable history is still a high-water authority boundary: never
@@ -765,8 +764,10 @@ impl GenerationIndex {
                 }
                 Err(error) => return Err(error),
             }
-            fs::File::open(&generations)?.sync_all()?;
         }
+        // Persist the history directory on both the new-entry and already-
+        // present recovery paths before an active pointer can be published.
+        fs::File::open(&generations)?.sync_all()?;
 
         // Only an explicitly feature-enabled qualification binary can stop
         // inside the real publication path, after durable history and before
