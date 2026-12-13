@@ -1020,3 +1020,54 @@ fn real_history_to_pointer_killpoint_recovers_exact_generation() {
     assert_eq!(index.historical_manifest(1).unwrap(), first);
     fs::remove_dir_all(root).unwrap();
 }
+
+
+// Keep the first-publication directory-ancestry scenario explicit: the index
+// root and its generations child both begin absent beneath multiple parents.
+// This exercises the exact fresh-tree path; it does not simulate power loss.
+#[test]
+fn first_publication_creates_nested_index_ancestry() {
+    let root = fixture::private_temp_dir().join(format!(
+        "formula-index-first-publication-ancestry-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let store = BlobStore::new(root.join("store"));
+    let index_root = root.join("authority/nested/index");
+    let index = GenerationIndex::new(index_root.clone());
+    let manifest = store.put(b"first publication with absent index ancestry").unwrap();
+
+    assert!(!index_root.exists());
+    index.publish(&store, 1, manifest).unwrap();
+
+    assert!(index_root.join("generations/1.manifest").is_file());
+    assert_eq!(index.active_generation().unwrap(), (1, manifest));
+    fs::remove_dir_all(root).unwrap();
+}
+
+// Exercise the retry branch with a pre-existing immutable history entry and
+// no active pointer. The successful retry must preserve that exact history
+// binding before publishing the pointer. Directory-fsync ordering remains a
+// source/qualification obligation, not a claim made by this fixture alone.
+#[test]
+fn existing_history_retry_publishes_only_matching_generation() {
+    let root = fixture::private_temp_dir().join(format!(
+        "formula-index-existing-history-retry-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let store = BlobStore::new(root.join("store"));
+    let index_root = root.join("index");
+    let index = GenerationIndex::new(index_root.clone());
+    let manifest = store.put(b"history already installed before retry").unwrap();
+    let generations = index_root.join("generations");
+    fs::create_dir_all(&generations).unwrap();
+    fs::write(generations.join("7.manifest"), manifest.to_hex()).unwrap();
+    assert!(!index_root.join("active-generation").exists());
+
+    index.publish(&store, 7, manifest).unwrap();
+
+    assert_eq!(index.historical_manifest(7).unwrap(), manifest);
+    assert_eq!(index.active_generation().unwrap(), (7, manifest));
+    fs::remove_dir_all(root).unwrap();
+}
