@@ -48,6 +48,45 @@ class CheckerIsolationTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "formula-engine"):
             p0.check_checker_isolation()
 
+    def test_rejects_path_alias_hiding_forbidden_package_identity(self):
+        engine = self.root / "crates" / "formula-engine"
+        engine.mkdir(parents=True)
+        (engine / "Cargo.toml").write_text(
+            '[package]\nname = "formula-engine"\nversion = "0.1.0"\n',
+            encoding="utf-8",
+        )
+        self.manifest.write_text(
+            '[dependencies]\ninnocent-helper = { path = "../formula-engine" }\n',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(AssertionError, "formula-engine"):
+            p0.check_checker_isolation()
+
+    def test_rejects_missing_workspace_inherited_dependency(self):
+        self.manifest.write_text(
+            '[dependencies]\nmissing-inherited = { workspace = true }\n',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(AssertionError, "workspace dependency missing: missing-inherited"):
+            p0.check_checker_isolation()
+
+    def test_rejects_missing_local_dependency_manifest(self):
+        self.manifest.write_text(
+            '[dependencies]\nmissing-helper = { path = "../missing-helper" }\n',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(AssertionError, "local dependency manifest missing"):
+            p0.check_checker_isolation()
+
+    def test_rejects_local_dependency_outside_workspace(self):
+        outside = self.root.parent / "outside-formula-helper"
+        self.manifest.write_text(
+            f'[dependencies]\nhelper = {{ path = "{outside}" }}\n',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(AssertionError, "local dependency escapes workspace"):
+            p0.check_checker_isolation()
+
     def test_rejects_target_specific_formula_engine_dependency(self):
         self.manifest.write_text(
             "[target.\"cfg(unix)\".dependencies]\nformula-engine = { path = \"../formula-engine\" }\n",

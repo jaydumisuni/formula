@@ -44,7 +44,7 @@ impl ArtifactDigest {
             return Err("artifact digest must contain exactly 64 lowercase hex characters");
         }
         let mut bytes = [0_u8; 32];
-        for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+        for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
             let high = decode_lower_hex(pair[0])?;
             let low = decode_lower_hex(pair[1])?;
             bytes[index] = (high << 4) | low;
@@ -636,6 +636,27 @@ mod tests {
         );
 
         assert_eq!(first.structural_digest(), replay.structural_digest());
+    }
+
+    #[test]
+    fn ordered_references_are_structurally_distinct() {
+        // D2-P01: replay must not silently sort reference sequences. A changed
+        // reference order is a changed exact structure, not a canonicalization
+        // opportunity or evidence of mathematical equivalence.
+        let left = Entity::new(
+            "application",
+            b"f".to_vec(),
+            vec![digest(1), digest(2)],
+            vec![digest(9)],
+        );
+        let reordered = Entity::new(
+            "application",
+            b"f".to_vec(),
+            vec![digest(2), digest(1)],
+            vec![digest(9)],
+        );
+        assert_ne!(left.canonical_bytes(), reordered.canonical_bytes());
+        assert_ne!(left.structural_digest(), reordered.structural_digest());
     }
 
     #[test]

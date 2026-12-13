@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import stat
 import sys
 import tomllib
 from pathlib import Path
@@ -52,7 +53,9 @@ def dependency_entries(manifest: Path) -> list[tuple[str, Path | None]]:
 
     def resolved_name(alias: str, spec: object) -> str:
         if isinstance(spec, dict) and spec.get("workspace") is True:
-            inherited = workspace_dependencies.get(alias)
+            if alias not in workspace_dependencies:
+                fail(f"workspace dependency missing: {alias}")
+            inherited = workspace_dependencies[alias]
             if isinstance(inherited, dict):
                 return inherited.get("package", alias)
             return alias
@@ -91,7 +94,17 @@ def workspace_dependency_closure(crate: str) -> set[str]:
         seen_manifests.add(manifest)
         for dependency, dependency_manifest in dependency_entries(manifest):
             seen_names.add(dependency)
-            if dependency_manifest is not None and dependency_manifest.is_file():
+            if dependency_manifest is not None:
+                if not dependency_manifest.is_relative_to(ROOT.resolve()):
+                    fail(f"local dependency escapes workspace: {dependency_manifest}")
+                if not dependency_manifest.is_file():
+                    fail(f"local dependency manifest missing: {dependency_manifest}")
+                # An alias may conceal a forbidden local crate name. Bind the
+                # closure to the dependency's declared package identity too.
+                package_name = load_toml(dependency_manifest).get("package", {}).get("name")
+                if not isinstance(package_name, str) or not package_name:
+                    fail(f"local dependency has no package name: {dependency_manifest}")
+                seen_names.add(package_name)
                 pending.append(dependency_manifest)
     return seen_names
 
@@ -108,7 +121,9 @@ def check_workspace_shape() -> None:
 
 
 def check_checker_isolation() -> None:
-    deps = dependency_names("formula-check")
+    # Check the complete local dependency graph: a helper crate must not
+    # provide an indirect route from the independent checker into discovery.
+    deps = workspace_dependency_closure("formula-check")
     forbidden = deps & FORBIDDEN_CHECK_DEPS
     if forbidden:
         fail(f"formula-check crosses checker/search boundary: {sorted(forbidden)}")
@@ -120,6 +135,16 @@ def check_sealed_fixture_isolation() -> None:
         if "formula-first-light" in deps:
             fail(f"{crate} dependency graph reaches sealed formula-first-light crate")
         source_root = ROOT / "crates" / crate / "src"
+        if source_root.is_symlink():
+            fail(f"{crate} source root must not be a symlink")
+        for path in source_root.rglob("*"):
+            metadata = path.lstat()
+            if stat.S_ISLNK(metadata.st_mode):
+                fail(f"{crate} source tree must not contain symlinks: {path.relative_to(ROOT)}")
+            if not (stat.S_ISREG(metadata.st_mode) or stat.S_ISDIR(metadata.st_mode)):
+                fail(f"{crate} source tree contains nonregular entry: {path.relative_to(ROOT)}")
+            if stat.S_ISREG(metadata.st_mode) and metadata.st_nlink != 1:
+                fail(f"{crate} source tree contains hardlinked file: {path.relative_to(ROOT)}")
         for path in source_root.rglob("*.rs"):
             text = path.read_text(encoding="utf-8")
             if "formula_first_light" in text or "formula-first-light" in text:
@@ -141,8 +166,16 @@ def check_canonical_runtime_has_no_external_dependencies() -> None:
         fail(f"P0 canonical runtime acquired external dependencies: {sorted(external)}")
     for crate in runtime_crates:
         source_root = ROOT / "crates" / crate / "src"
+        if source_root.is_symlink():
+            fail(f"P0 canonical runtime source root must not be a symlink: {crate}")
         if not source_root.exists():
             continue
+        for path in source_root.rglob("*"):
+            mode = path.lstat().st_mode
+            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                fail(f"P0 canonical runtime source tree contains nonregular entry: {path.relative_to(ROOT)}")
+            if stat.S_ISREG(mode) and path.lstat().st_nlink != 1:
+                fail(f"P0 canonical runtime source tree contains hardlinked file: {path.relative_to(ROOT)}")
         for path in source_root.rglob("*.rs"):
             compact = "".join(path.read_text(encoding="utf-8").split())
             direct_network = "std::net" in compact
@@ -153,19 +186,53 @@ def check_canonical_runtime_has_no_external_dependencies() -> None:
 
 def check_fixture_identity() -> None:
     fixture_dir = ROOT / "tests/authority-boundary/fixtures"
+    # Every directory on the sealed path must be real: a symlinked ancestor
+    # otherwise redirects the entire fixture authority outside the checkout.
+    for ancestor in (ROOT / "tests", ROOT / "tests/authority-boundary", fixture_dir):
+        if ancestor.is_symlink():
+            if ancestor == fixture_dir:
+                fail("P0 fixture directory must not be a symlink")
+            fail(f"P0 fixture directory ancestor must not be a symlink: {ancestor.name}")
+    for entry in fixture_dir.rglob("*"):
+        mode = entry.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            fail(f"P0 fixture tree must not contain symlinks: {entry.name}")
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            fail(f"P0 fixture tree contains nonregular entry: {entry.name}")
+        if stat.S_ISREG(mode) and entry.suffix not in {".json", ".sha256"}:
+            fail(f"P0 sealed fixture tree contains unexpected file: {entry.name}")
     fixtures = sorted(fixture_dir.rglob("*.json"))
+    for sidecar in fixture_dir.rglob("*.sha256"):
+        if not sidecar.with_suffix(".json").is_file():
+            fail(f"P0 fixture digest sidecar has no fixture: {sidecar.name}")
     if not fixtures:
         fail("P0 fixture set is empty")
     for fixture in fixtures:
+        if fixture.is_symlink():
+            fail(f"P0 fixture must not be a symlink: {fixture.name}")
+        if not stat.S_ISREG(fixture.lstat().st_mode):
+            fail(f"P0 fixture must be a regular file: {fixture.name}")
+        if fixture.lstat().st_nlink != 1:
+            fail(f"P0 fixture must not be hardlinked: {fixture.name}")
         raw = fixture.read_bytes()
-        parsed = json.loads(raw)
+        parsed = json.loads(raw, parse_constant=lambda value: fail(f"P0 fixture contains nonfinite JSON constant: {value}"))
         canonical = json.dumps(parsed, sort_keys=True, separators=(",", ":")) + "\n"
         if raw != canonical.encode("utf-8"):
             fail(f"P0 fixture bytes are not canonical JSON: {fixture.name}")
         digest_file = fixture.with_suffix(".sha256")
         if not digest_file.is_file():
             fail(f"P0 fixture digest sidecar missing: {fixture.name}")
-        expected = digest_file.read_text(encoding="ascii").strip().split()[0]
+        if digest_file.is_symlink():
+            fail(f"P0 fixture digest sidecar must not be a symlink: {fixture.name}")
+        sidecar_stat = digest_file.lstat()
+        if not stat.S_ISREG(sidecar_stat.st_mode):
+            fail(f"P0 fixture digest sidecar must be a regular file: {fixture.name}")
+        if sidecar_stat.st_nlink != 1:
+            fail(f"P0 fixture digest sidecar must not be hardlinked: {fixture.name}")
+        sidecar = digest_file.read_bytes()
+        if re.fullmatch(rb"[0-9a-f]{64}  " + re.escape(fixture.name.encode("utf-8")) + rb"\n", sidecar) is None:
+            fail(f"P0 fixture digest sidecar is not canonical SHA-256: {fixture.name}")
+        expected = sidecar[:64].decode("ascii")
         actual = hashlib.sha256(raw).hexdigest()
         if actual != expected:
             fail(f"P0 fixture identity changed for {fixture.name}: expected {expected}, got {actual}")
